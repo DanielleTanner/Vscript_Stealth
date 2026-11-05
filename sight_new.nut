@@ -234,13 +234,45 @@ function StealthKill()
 {
     if(self.GetNPCState() != NPC_STATE_COMBAT)
     {
-        DoEntFire("sprite_sight_" + self.GetName(), "Kill", "", 0, self, self)
-        local mySquad = squadManager.FindCreateSquad(self.GetSquad().GetName()) 
-        DoEntFire(self.GetName() + "weaponcock", "Kill", "", 0, self, self)
-        mySquad.RemoveFromSquad(self) // normally, if a squad member dies, other members become alerted. Removing them first resolves this
-        DoEntFire("!self", "DropWeapon", "", 0, self, self) // without this, the weapon floats in midair
-        DoEntFire("!self", "Kill", "", 0, self, self)
-        DoEntFire("!self", "CreateSeparateRagdoll", "", 0, self, self)
+
+        local eyedir = player.EyeDirection3D()
+        eyedir *= 64
+
+        local endpoint = player.EyePosition() + eyedir
+        
+        local trace = TraceLineComplex(player.EyePosition(), endpoint, player, MASK_SHOT, COLLISION_GROUP_NONE) //MASK_BLOCKLOS_AND_NPCS
+
+        /*
+        debugoverlay.Line(player.EyePosition(), endpoint, 255, 0, 0, false, 20)
+        
+        printl("Trace endpoint: " + endpoint)
+        printl("Eye direction: " + eyedir)
+        printl("Eye position: " + player.EyePosition())
+
+        printl("player is looking at: " + trace.Entity())
+        printl("player is looking at hitgroup: " + trace.HitGroup())
+        printl("player is looking at hitbox: " + trace.HitBox())
+        printl("NPC got hit at: " + self.LastHitGroup()) // this seems to only work with bullet weapons
+        
+        */
+        //crowbar always returns a 0 wherever it hits
+        
+        local length_stealth = (player.GetOrigin() - self.GetOrigin()).Length()
+
+        if((trace.HitGroup() == 1 || self.LastHitGroup() == 1) && length_stealth < 64) // if it hits their head
+        {    
+            DoEntFire("sprite_sight_" + self.GetName(), "Kill", "", 0, self, self)
+            local mySquad = squadManager.FindCreateSquad(self.GetSquad().GetName()) 
+            DoEntFire(self.GetName() + "weaponcock", "Kill", "", 0, self, self)
+            mySquad.RemoveFromSquad(self) // normally, if a squad member dies, other members become alerted. Removing them first resolves this
+            DoEntFire("!self", "DropWeapon", "", 0, self, self) // without this, the weapon floats in midair
+            DoEntFire("!self", "Kill", "", 0, self, self)
+            DoEntFire("!self", "CreateSeparateRagdoll", "", 0, self, self)
+        }
+        else
+        {
+            EntFire("!self","UpdateEnemyMemory","!player",0,null,null)
+        }
     }
 }
 
@@ -333,21 +365,23 @@ function OnPostSpawn()
 	EntFire(self.GetName() + "aiss", "StartSchedule")
 }
 
+/*
 function HandleInteraction()
 {
-    if(interaction == g_interactionHitByPlayerThrownPhysObj) // for some reason, you need a citizen or maybe CP npc be in the level to make this work for combine soldiers
+    if(interaction == g_interactionHitByPlayerThrownPhysObj) // for some reason, this is not being saved, and you need a citizen or maybe CP npc be in the level to make this work for combine soldiers
     {
+        printl("Hit by an object")
         EntFire("!self","UpdateEnemyMemory","!player",0,null,null)
-        /*
-        fst_hit = true
-        hitObjectCoolDown = maxHitObjectCoolDown
-        alertStage = AlertStage.Hit_Physics
-        scriptedsched.SetOrigin(player.GetOrigin())
-        */
+        //fst_hit = true
+        //hitObjectCoolDown = maxHitObjectCoolDown
+        //alertStage = AlertStage.Hit_Physics
+        //scriptedsched.SetOrigin(player.GetOrigin())
         //printl("Hit by an object")
         return true
     }
 }
+*/
+
 
 local deadbody_inv = null
 local maxBodySightDist = 512
@@ -666,6 +700,13 @@ function QueryHearSound()
             fst_player = true
             alertStage = AlertStage.Combat_Seen // I am just going to make the assumption that if the 
                                             // player is going to fire a loud weapon, they intend to be in combat
+            /*
+            NOTE*: Currently this is made so that if the NPC hears a loud noise, they will automatically assume it is the player making the combat noise
+            This would be fine if it is just the player and the NPC and its squadmates, but starts to increasingly become unrealistic if the NPC always thinks the player
+            is nearby whenever they hear combat noises once other NPCs start fighting
+
+            This will need to be revisited at some point. Maybe reuse code similar to if heard SOUND_WORLD?
+            */
         }
         
         _UpdateSchedule()
