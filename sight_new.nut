@@ -10,7 +10,8 @@ enum AlertStage
     Combat_Seen,
     Caution_Investigate,
     Follow_Called,
-    Hit_Physics
+    Hit_Physics,
+    Damaged_By
 }
 
 enum ActionState
@@ -25,7 +26,8 @@ enum ActionState
     Combat_Action,
     Caution_Hunt,
     Follow_Buddy,
-    Hit_React
+    Hit_React,
+    Damaged_GoTo
 }
 
 enum PatrolVars
@@ -115,7 +117,8 @@ if(self.ValidateScriptScope())
 {
     self.GetScriptScope().timesawenemy <- 0 // timer which increases so long as it hasn't seen the enemy
     self.GetScriptScope().cautionCoolDown <- 0
-    self.GetScriptScope().foundbody <- false
+    self.GetScriptScope().foundbody <- false // this can also be used to make guards animate in an alert manner
+                                             // after encountering enemies
     //self.GetScriptScope().followbuddy <- null
 }
 
@@ -149,12 +152,20 @@ const maxCuriousCoolDown = 5
 local curiousCoolDown = 0
 const maxAlertCoolDown = 10
 local alertCoolDown = 0
-const maxCombatCoolDown = 10
+const maxCombatCoolDown = 15 // was initially 10. I don't know if this will break the behavior
 local combatCoolDown = 0
 local maxCautionCoolDown = 10
 
 local hitObjectCoolDown = 0
 local maxHitObjectCoolDown = 10
+
+local CombatSoundLock = false
+local CombatSoundCooldown = 0
+local maxCombatSoundCooldown = 10
+
+local maxDamagedCoolDown = 10
+local damagedCoolDown = 0
+local fst_damage = false
 
 local bodyhunt = false
 
@@ -166,9 +177,9 @@ local no_one_saw10 = 0
 
  //DEBUGGING
 DoEntFire("debug_" + self.GetName(), "SetParent", self.GetName(), 0, null, null) 
-DoEntFire("debug1_" + self.GetName(), "SetParent", self.GetName() + "playercornerpath", 0, null, null) 
-//DoEntFire("debug1_" + self.GetName(), "SetParent", self.GetName(), 0, null, null) 
-//DoEntFire("debug1_" + self.GetName(), "SetParentAttachment", "lefthand", 0, null, null)
+//DoEntFire("debug1_" + self.GetName(), "SetParent", self.GetName() + "playercornerpath", 0, null, null) 
+DoEntFire("debug1_" + self.GetName(), "SetParent", self.GetName(), 0, null, null) 
+DoEntFire("debug1_" + self.GetName(), "SetParentAttachment", "lefthand", 0, null, null)
 
 DoEntFire(self.GetName() + "weaponcock", "SetParent", self.GetName(), 0, null, null)
 DoEntFire(self.GetName() + "weaponcock", "SetParentAttachment", "eyes", 0, null, null)
@@ -187,36 +198,49 @@ function NPC_TranslateActivity()
     {
         newactivity = "ACT_WALK_AIM"
     }
+
     /// This code currently handles sound checking, as NPCs will run to check sounds
     if((alertStage == AlertStage.Idle_Heard_World || alertStage == AlertStage.Idle_Heard_Player) && activity == "ACT_RUN")
     {
         newactivity = "ACT_WALK_AIM"
     }
-
+    else if((alertStage == AlertStage.Idle_Heard_World || alertStage == AlertStage.Idle_Heard_Player) && activity == "ACT_IDLE")
+    {
+        newactivity = "ACT_IDLE_ANGRY"
+    }
     else if((alertStage == AlertStage.Idle_Seen || alertStage == AlertStage.Alert_Body) && activity == "ACT_WALK") 
     {
         newactivity = "ACT_WALK_AIM"
     }
-    
     else if((alertStage == AlertStage.Idle_Seen || alertStage == AlertStage.Alert_Body) && activity == "ACT_IDLE")
     {
         newactivity = "ACT_IDLE_ANGRY"
     }
 
-    if((activity == "ACT_RUN" || activity == "ACT_WALK") && alertStage == AlertStage.Idle_Peaceful && self.GetScriptScope().foundbody)
+    if((activity == "ACT_RUN" || activity == "ACT_WALK") && alertStage == AlertStage.Idle_Peaceful && self.GetScriptScope().foundbody) 
     {
         newactivity = "ACT_WALK_AIM"
     }
-    else if((activity == "ACT_IDLE") && alertStage == AlertStage.Idle_Peaceful && self.GetScriptScope().foundbody)
+    else if((activity == "ACT_IDLE") && alertStage == AlertStage.Idle_Peaceful && self.GetScriptScope().foundbody) 
     {
         newactivity = "ACT_IDLE_ANGRY"
     }
-    /*
-    else if(alertStage == AlertStage.Alert_Heard_Combat && activity == "ACT_WALK")
+
+    if(alertStage == AlertStage.Alert_Heard_Combat && activity == "ACT_WALK_RELAXED")
     {
-        newactivity = "ACT_RUN"
+        newactivity = "ACT_WALK_AIM"
     }
-    */
+
+    if(alertStage == AlertStage.Alert_Heard_Combat && activity == "ACT_RUN")
+    {
+        newactivity = "ACT_RUN_AIM"
+    }
+
+    if(alertStage == AlertStage.Damaged_By && activity == "ACT_RUN")
+    {
+        newactivity = "ACT_RUN_AIM"
+    }
+    
     return newactivity
 }
 
@@ -226,8 +250,8 @@ function OnDeath()
     DoEntFire(self.GetName() + "weaponcock", "Kill", "", 0, self, self)
     local mySquad = squadManager.FindCreateSquad(self.GetSquad().GetName()) 
     mySquad.RemoveFromSquad(self)
-    DoEntFire("!self", "Kill", "", 0, self, self)
-    DoEntFire("!self", "CreateSeparateRagdoll", "", 0, self, self)
+    //DoEntFire("!self", "Kill", "", 0, self, self)
+    //DoEntFire("!self", "CreateSeparateRagdoll", "", 0, self, self) // I think this is creating invisible ragdolls
 }
 
 function StealthKill()
@@ -236,7 +260,7 @@ function StealthKill()
     {
 
         local eyedir = player.EyeDirection3D()
-        eyedir *= 64
+        eyedir *= 128
 
         local endpoint = player.EyePosition() + eyedir
         
@@ -244,6 +268,7 @@ function StealthKill()
 
         /*
         debugoverlay.Line(player.EyePosition(), endpoint, 255, 0, 0, false, 20)
+        
         
         printl("Trace endpoint: " + endpoint)
         printl("Eye direction: " + eyedir)
@@ -253,13 +278,13 @@ function StealthKill()
         printl("player is looking at hitgroup: " + trace.HitGroup())
         printl("player is looking at hitbox: " + trace.HitBox())
         printl("NPC got hit at: " + self.LastHitGroup()) // this seems to only work with bullet weapons
-        
         */
+        
         //crowbar always returns a 0 wherever it hits
         
         local length_stealth = (player.GetOrigin() - self.GetOrigin()).Length()
 
-        if((trace.HitGroup() == 1 || self.LastHitGroup() == 1) && length_stealth < 64) // if it hits their head
+        if((trace.HitGroup() == 1 || self.LastHitGroup() == 1) && length_stealth < 128) // if it hits their head
         {    
             DoEntFire("sprite_sight_" + self.GetName(), "Kill", "", 0, self, self)
             local mySquad = squadManager.FindCreateSquad(self.GetSquad().GetName()) 
@@ -352,6 +377,8 @@ function Color_change(red, green)
 
 function OnPostSpawn()
 {
+    self.GetActiveWeapon().AddOutput("OnDropped", "!self", "DisablePlayerPickup", "", 0, 0) // prevent players from picking up dropped weapons
+                                                                                            // might want to add a global variable that checks to see if a weapon should be picked up
     local ent = null
     //find all the waypoints associated with the npc
     for (local entity; entity = Entities.FindByName(entity, self.GetName() + "_wp*");)
@@ -363,6 +390,18 @@ function OnPostSpawn()
     patrolVar = PatrolVars.Walking
     scriptedsched.SetOrigin(waypoints[0].GetOrigin())
 	EntFire(self.GetName() + "aiss", "StartSchedule")
+}
+
+local attacker_location = null
+
+function OnTakeDamage()
+{
+    if(alertStage != AlertStage.Combat_Seen)
+    {
+        fst_damage = true
+        playerpos.SetOrigin(info.GetAttacker().GetOrigin())
+        alertStage = AlertStage.Damaged_By
+    }
 }
 
 /*
@@ -382,36 +421,40 @@ function HandleInteraction()
 }
 */
 
-
 local deadbody_inv = null
 local maxBodySightDist = 512
 
+// this code will honestly make for a funny gamedev story where a Combine soldier got alerted because he saw a cable
+// since the cable uses a prop_ragdoll entity
 function BodyCheck()
 {
     if(!bodyhunt)
     {
-        for(local ragdoll; ragdoll = Entities.FindByClassname(ragdoll, "prop_ragdoll");)
+        for(local ragdoll; ragdoll = Entities.FindByClassname(ragdoll, "prop_ragdoll");) 
         {
-            if(ragdoll.GetName() != "found_dead_body")
+            if(ragdoll.GetModelName() == "models/combine_soldier.mdl")
             {
-                local vecDelta = ragdoll.GetOrigin() - self.EyePosition()
-                vecDelta.z = 0
-                vecDelta.Norm()
-
-                local flDot = vecDelta.Dot(self.BodyDirection3D())
-
-                local trace = TraceLineComplex(self.EyePosition(), ragdoll.GetOrigin(), self, MASK_BLOCKLOS, COLLISION_GROUP_NONE)
-
-                local distance = (ragdoll.GetOrigin() - self.EyePosition()).Length()
-
-                if(flDot > AI_SENSING_SAMPLE_CONE && !trace.DidHit() && distance < maxBodySightDist)
+                if(ragdoll.GetName() != "found_dead_body")
                 {
-                    deadbody_inv = ragdoll
-                    saw_body = true
-                    ragdoll.SetName("found_dead_body")
-                    alertCoolDown = maxAlertCoolDown
-                    self.GetScriptScope().foundbody = true // this is only set once. It will never be set to false if set to true
-                    alertStage = AlertStage.Alert_Body
+                    local vecDelta = ragdoll.GetOrigin() - self.EyePosition()
+                    vecDelta.z = 0
+                    vecDelta.Norm()
+
+                    local flDot = vecDelta.Dot(self.BodyDirection3D())
+
+                    local trace = TraceLineComplex(self.EyePosition(), ragdoll.GetOrigin(), self, MASK_BLOCKLOS, COLLISION_GROUP_NONE)
+
+                    local distance = (ragdoll.GetOrigin() - self.EyePosition()).Length()
+
+                    if(flDot > AI_SENSING_SAMPLE_CONE && !trace.DidHit() && distance < maxBodySightDist)
+                    {
+                        deadbody_inv = ragdoll
+                        saw_body = true
+                        ragdoll.SetName("found_dead_body")
+                        alertCoolDown = maxAlertCoolDown
+                        self.GetScriptScope().foundbody = true // this is only set once. It will never be set to false if set to true
+                        alertStage = AlertStage.Alert_Body
+                    }
                 }
             }
         }
@@ -429,16 +472,16 @@ function Think() // handles rising sight meter
 
     local trace = TraceLineComplex(self.EyePosition(), player.EyePosition(), self, MASK_BLOCKLOS, COLLISION_GROUP_NONE)
     
-    local distance = (player.EyePosition() - self.EyePosition()).Length()
+    local distance = (player.EyePosition() - self.EyePosition()).Length() //maybe change this to be the first line so they don't bother with seeing if not within distance first...
 
     //local dleft = (self.GetOrigin()-waypoints[currentWayPointIndex].GetOrigin()).Length()
     //DoEntFire("debug_" + self.GetName(), "SetMessage", "raiseFactor: " + raiseFactor + " & " + "lowerFactor: " + lowerFactor, 0, null, null)
     //DoEntFire("debug1_" + self.GetName(), "SetMessage", "Schedule: " + self.GetSchedule() + " & " + "Foundbody: " + self.GetScriptScope().foundbody, 0, null, null)
 
-    /*
-    DoEntFire("debug1_" + self.GetName(), "SetMessage", "player_position", 0, null, null)
-    DoEntFire("debug_" + self.GetName(), "SetMessage", "AlertStage: " + alertStage + " & " + "hitobjcooldown: " + hitObjectCoolDown, 0, null, null)
-    */
+    
+    //DoEntFire("debug1_" + self.GetName(), "SetMessage", "ActionState " + actionState, 0, null, null)
+    //DoEntFire("debug_" + self.GetName(), "SetMessage", "AlertStage: " + alertStage, 0, null, null)
+    
 
     //DoEntFire("debug_" + self.GetName(), "SetMessage", "WaitTime: " + waitTime + " & " + "Distance: " + dleft, 0, null, null)
     //DoEntFire("debug_" + self.GetName(), "SetMessage", "CuriousCD: " + curiousCoolDown + " Schedule: " + self.GetSchedule() + " & " + "State: " + self.GetNPCState(), 0, null, null)
@@ -509,23 +552,59 @@ function _UpdateSight(distance)
 
 function QuerySeeEntity()
 {
+    if (entity != player)
+    {
+        local vecDelta = entity.EyePosition() - self.EyePosition()
+
+        vecDelta.Norm()
+        
+        local flDot = vecDelta.Dot(self.EyeDirection3D())
+
+        local trace = TraceLineComplex(self.EyePosition(), entity.EyePosition(), self, MASK_BLOCKLOS, COLLISION_GROUP_NONE)
+
+        local distance = (entity.EyePosition() - self.EyePosition()).Length()
+
+        if(flDot > AI_SENSING_SAMPLE_CONE && !trace.DidHit() && distance < maxSightDist) // if you saw anything else besides the player, just behave as vanilla
+        {
+            return true
+        }
+    }
+    else
+    {
+        switch(alertStage)
+        {
+            case AlertStage.Idle_Peaceful:
+                return false
+            case AlertStage.Idle_Seen:
+                return false
+            //case AlertStage.Alert_Seen:
+                //return false
+            case AlertStage.Combat_Seen:
+                return true
+        }
+    }
+
+    /*
     if(entity != player) // if you saw anything else besides the player, just behave as vanilla
     {
         return true
     }
+    // I need to also determine if the NPC can see npc_bullseye
+    */
 
+    /*
     switch(alertStage)
     {
         case AlertStage.Idle_Peaceful:
             return false
         case AlertStage.Idle_Seen:
             return false
-        case AlertStage.Alert_Seen:
-            return false
+        //case AlertStage.Alert_Seen:
+            //return false
         case AlertStage.Combat_Seen:
             return true
     }
-    
+    */
 }
 
 function _UpdateSightAlertState(distance)
@@ -595,9 +674,8 @@ function _UpdateSightAlertState(distance)
             }
         break
 
-        /*
+        
         case AlertStage.Alert_Heard_Combat:
-            
             _UpdateSight(distance)
             if(alertlevel >= 1)
             {
@@ -610,10 +688,11 @@ function _UpdateSightAlertState(distance)
             else if(alertlevel >= 0.5)
             {
                 fst_contact = true
-                alertStage = AlertStage.Alert_Seen
+                alertStage = AlertStage.Idle_Seen
+                //alertStage = AlertStage.Alert_Seen
             }
         break
-        */
+        
 
         case AlertStage.Alert_Seen:
             _UpdateSight(distance)
@@ -678,9 +757,28 @@ function _UpdateSightAlertState(distance)
                 alertStage = AlertStage.Combat_Seen
             }  
         break
+        case AlertStage.Damaged_By:
+            _UpdateSight(distance)
+            if(alertlevel >= 1)
+            {
+                alertStage = AlertStage.Combat_Seen
+            }
+            else if(alertlevel < 0.5 && damagedCoolDown < 0)
+            {
+                alertStage = AlertStage.Idle_Peaceful
+            }
+            else if(alertlevel >= 0.5)
+            {
+                fst_contact = true
+                alertStage = AlertStage.Idle_Seen
+                //alertStage = AlertStage.Alert_Seen
+            }
+        break
     }
     _UpdateSchedule()
 }
+
+
 
 function QueryHearSound()
 {
@@ -691,15 +789,53 @@ function QueryHearSound()
 
     if(sound.SoundType() & (SOUND_COMBAT))
     {
-        if(sound.Volume() == 1024) // don't do anything if you hear a fleshy body is attacked
+        if(sound.Volume() == 1024) // don't do anything if you hear a fleshy body is attacked, yes for some reason this is the volume of fleshy body being hit
         {
             return false
         }
+        
+        self.GetScriptScope().foundbody = true // since combat is heard, animate in an alert manner
+
         if(alertStage != AlertStage.Combat_Seen)
         {
-            fst_player = true
-            alertStage = AlertStage.Combat_Seen // I am just going to make the assumption that if the 
-                                            // player is going to fire a loud weapon, they intend to be in combat
+            if(alertStage == AlertStage.Idle_Peaceful || alertStage == AlertStage.Idle_Heard_World || alertStage == AlertStage.Alert_Body || alertStage == AlertStage.Idle_Heard_Player) 
+            {
+                alertStage = AlertStage.Alert_Heard_Combat
+                //printl("I am investigating a sound at " + sound.GetSoundOrigin())
+                repatrol = true //definitely want this
+
+                CombatSoundLock = true // lock the combatsound for a while to let the NPC investigate the source so that he isn't immediately interrupted by another combat sound in another place
+                CombatSoundCooldown = maxCombatSoundCooldown
+
+                //there needs to be a way for CombatSoundLock to become false after CombatSoundCooldown reaches 0
+                self.SetSchedule("SCHED_INVESTIGATE_SOUND")
+                //self.SetSchedule("SCHED_ALERT_FACE_BESTSOUND")
+            }
+
+            if(alertStage == AlertStage.Alert_Heard_Combat) // if ANOTHER combat sound is heard while investigating the first combat sound
+            {
+                if (CombatSoundLock != true)
+                {
+                    alertStage = AlertStage.Alert_Heard_Combat
+                    //printl("I am investigating ANOTHER sound")
+                    repatrol = true //definitely want this
+                    CombatSoundLock = true
+                    CombatSoundCooldown = maxCombatSoundCooldown
+                    self.ClearSchedule("SCHED_INVESTIGATE_SOUND")
+                    self.SetSchedule("SCHED_INVESTIGATE_SOUND")
+                    /*
+                    I think there's some weird bug where they will go back to whatever point they were at when they heard it instead of going back
+                    to the previous waypoint (I think). Overall it doesn't seem too buggy.
+                    ToDo: Make sure to update the animations accordingly. They act relaxed when walking back to their waypoint and when they reach
+                    the combat sound
+                    */
+                }
+            }
+
+            //Is there a timer that can be set to determine how long one is in Alert_Heard_Combat?
+
+            //fst_player = true
+            //alertStage = AlertStage.Combat_Seen 
             /*
             NOTE*: Currently this is made so that if the NPC hears a loud noise, they will automatically assume it is the player making the combat noise
             This would be fine if it is just the player and the NPC and its squadmates, but starts to increasingly become unrealistic if the NPC always thinks the player
@@ -719,7 +855,9 @@ function QueryHearSound()
     }
     */
 
-    if(sound.SoundType() & (SOUND_DANGER)) 
+    //I feel like this isn't necessary. But I am unsure if this doesn't cause problems later on. Normally explosives are what trigger these.
+
+    /*if(sound.SoundType() & (SOUND_DANGER)) 
     {                          
         if(alertStage != AlertStage.Combat_Seen)
         {
@@ -728,7 +866,7 @@ function QueryHearSound()
                                             // player is going to fire a loud weapon, they intend to be in combat
         }
         _UpdateSchedule()
-    }
+    }*/
 
     if(sound.SoundType() & (SOUND_WORLD))
     {
@@ -773,13 +911,13 @@ function _UpdateSchedule()
         actionState = ActionState.Idle_Approach_Heard_Player
         break
 
-        //case AlertStage.Alert_Heard_Combat:
-        //actionState = ActionState.Combat_Action
-        //break
-
-        case AlertStage.Alert_Seen:
-        actionState = ActionState.Alert_Approach_Seen
+        case AlertStage.Alert_Heard_Combat:
+        actionState = ActionState.Alert_Approach_Heard_Combat
         break
+
+        //case AlertStage.Alert_Seen:
+        //actionState = ActionState.Alert_Approach_Seen
+        //break
 
         case AlertStage.Alert_Body:
         actionState = ActionState.Alert_Approach_Body
@@ -800,6 +938,10 @@ function _UpdateSchedule()
         case AlertStage.Hit_Physics:
         actionState = ActionState.Hit_React
         break 
+
+        case AlertStage.Damaged_By:
+        actionState = ActionState.Damaged_GoTo
+        break
     }
     _UpdateAction()
 }
@@ -934,11 +1076,41 @@ function _UpdateAction()
         break
 
         case ActionState.Alert_Approach_Heard_Combat:
+            
+            if(CombatSoundCooldown > 0)
+            {
+                CombatSoundCooldown -= 10*FrameTime()
+                //printl("Reducing Combatsoundcooldown " + CombatSoundCooldown)
+            }
+            else if(CombatSoundCooldown < 0)
+            {
+                CombatSoundLock = false
+                //printl("UnLocking combatsound")
+            }
+        break
 
+        case ActionState.Damaged_GoTo:
+            if(fst_damage)
+            {
+                damagedCoolDown = maxDamagedCoolDown
+                DoEntFire(self.GetName() + "aifollow", "Activate", "",0,self,self)
+                fst_damage = false
+            }
+
+            if(self.GetActivity() == "ACT_IDLE") // once you have arrived there, assuming of course you didn't find your attacker
+            {
+                damagedCoolDown -= 10*FrameTime()
+            }
+
+            if(damagedCoolDown <= 0)
+            {
+                repatrol = true
+                DoEntFire(self.GetName() + "aifollow", "Deactivate", "",0,self,self)
+            }
         break
 
         case ActionState.Alert_Approach_Body:
-            if(saw_body) // fst_contact should be the setup
+            if(saw_body) 
             {
                 DoEntFire(self.GetName() + "weaponcock", "PlaySound", "",0,null,null)
                 playerpos.SetOrigin(deadbody_inv.GetOrigin())
@@ -982,7 +1154,9 @@ function _UpdateAction()
             {
                 DoEntFire(self.GetName() + "aifollow", "Deactivate", "",0,self,self) // if it happens to be following anything, deactivate
                 combatCoolDown = maxCombatCoolDown
-                EntFire("!self","UpdateEnemyMemory","!player",0,null,null)
+
+                //EntFire("!self","UpdateEnemyMemory","!player",0,null,null) // I don't quite recall why this is needed. I think I was trying to reinforce something that was bug.
+                                                                           // I think this can be commented out since the player may not be the one to have damaged them
                 fst_player = false
             }
 
